@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CampusBot — Chat UI</title>
+  <style>
+    :root{
+      --bg:#f3f6fb;
+      --panel:#ffffff;
+      --primary:#2563eb;
+      --muted:#6b7280;
+      --incoming:#eef2ff;
+      --outgoing:#e6f4ff;
+      --radius:14px;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,var(--bg),#ffffff); color:#0f172a}
+    .container{max-width:900px;margin:32px auto;padding:18px;}
+    .card{background:var(--panel);border-radius:var(--radius);box-shadow:0 6px 24px rgba(15,23,42,0.06);overflow:hidden}
+    header{display:flex;align-items:center;gap:12px;padding:18px 20px;border-bottom:1px solid #eef2f6}
+    header h1{font-size:20px;margin:0}
+    header p{margin:0;color:var(--muted);font-size:13px}
+    .chat-window{height:520px;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:12px;background:linear-gradient(180deg,#fbfdff,#f8fbff)}
+    .message{max-width:78%;padding:12px 14px;border-radius:12px;line-height:1.35;box-shadow:0 1px 0 rgba(15,23,42,0.03)}
+    .bot{align-self:flex-start;background:var(--incoming);border:1px solid rgba(37,99,235,0.06)}
+    .user{align-self:flex-end;background:var(--outgoing);border:1px solid rgba(37,99,235,0.06)}
+    .meta{font-size:12px;color:var(--muted);margin-top:6px}
+    .composer{display:flex;gap:8px;padding:14px;border-top:1px solid #eef2f6;align-items:center}
+    .composer input[type="text"]{flex:1;padding:10px 12px;border-radius:10px;border:1px solid #e6eef9;font-size:15px}
+    .btn{background:var(--primary);color:white;padding:10px 14px;border-radius:10px;border:0;cursor:pointer;font-weight:600}
+    .btn:disabled{opacity:0.5;cursor:not-allowed}
+    .suggestions{display:flex;gap:8px;padding:12px 18px;border-top:1px dashed #eef2f6;flex-wrap:wrap;background:#fbfcff}
+    .chip{padding:8px 10px;border-radius:999px;background:#f1f5f9;border:1px solid #e6eef9;font-size:13px;cursor:pointer}
+    footer.note{font-size:13px;color:var(--muted);padding:12px 18px}
+    .small{font-size:13px;color:var(--muted)}
+    .kbd{font-family:monospace;background:#fff;border:1px solid #e6eef9;padding:2px 6px;border-radius:6px;font-size:12px}
+    @media (max-width:600px){
+      .chat-window{height:60vh}
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card" role="region" aria-label="CampusBot chat">
+      <header>
+        <div style="width:44px;height:44px;border-radius:10px;background:linear-gradient(90deg,#60a5fa,#7c3aed);display:flex;align-items:center;justify-content:center;color:white;font-weight:700">CB</div>
+        <div>
+          <h1>CampusBot</h1>
+          <p>Ask about schedules, facilities, dining, library services, or administrative procedures.</p>
+        </div>
+      </header>
+
+      <div id="chat" class="chat-window" role="log" aria-live="polite" tabindex="0"></div>
+
+      <div id="suggestions" class="suggestions" aria-hidden="false"></div>
+
+      <div class="composer">
+        <input id="input" type="text" placeholder="Ask about campus... (Press Enter to send)" aria-label="Message input" />
+        <button id="send" class="btn">Send</button>
+      </div>
+
+      <div class="small" style="display:flex;justify-content:space-between;align-items:center;padding:10px 18px 18px;">
+        <div>Server: <span id="serverStatus" class="small">checking...</span></div>
+        <div>Tip: press <span class="kbd">Enter</span> to send</div>
+      </div>
+    </div>
+
+    <div class="note footer" style="margin-top:12px">
+      <strong>Usage:</strong> This UI calls the backend endpoint <code>/api/converse</code>. If you haven't started the Node server, the UI will use a local mock response so you can try it out.
+    </div>
+  </div>
+
+  <script>
+    // --- Utilities
+    const chatEl = document.getElementById('chat');
+    const inputEl = document.getElementById('input');
+    const sendBtn = document.getElementById('send');
+    const suggestionsEl = document.getElementById('suggestions');
+    const serverStatusEl = document.getElementById('serverStatus');
+
+    function appendMessage(text, from='bot') {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'message ' + (from === 'bot' ? 'bot' : 'user');
+      wrapper.innerHTML = text;
+      chatEl.appendChild(wrapper);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    function safeText(t){
+      const div = document.createElement('div'); div.textContent = t; return div.innerHTML;
+    }
+
+    function showServerUp(up){
+      serverStatusEl.textContent = up ? 'online' : 'offline (using mock)';
+      serverStatusEl.style.color = up ? 'green' : '#6b7280';
+    }
+
+    // --- Suggestions
+    const defaultSuggestions = [
+      "What are today's events?",
+      "Library hours",
+      "Dinner menu at Sunrise Cafe",
+      "How to add/drop a course",
+      "Where is the gym?"
+    ];
+    function renderSuggestions(){
+      suggestionsEl.innerHTML = '';
+      defaultSuggestions.forEach(s => {
+        const btn = document.createElement('button');
+        btn.className = 'chip';
+        btn.textContent = s;
+        btn.addEventListener('click', () => {
+          inputEl.value = s;
+          handleSend();
+        });
+        suggestionsEl.appendChild(btn);
+      });
+    }
+
+    // --- Backend availability check
+    async function checkBackend(){
+      try {
+        const res = await fetch('/api/schedules', {method:'GET'});
+        if (!res.ok) throw new Error('no');
+        showServerUp(true);
+        return true;
+      } catch (e){
+        showServerUp(false);
+        return false;
+      }
+    }
+
+    // --- Conversation call
+    async function callConverseServer(query){
+      const res = await fetch('/api/converse', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ query })
+      });
+      if (!res.ok) throw new Error('Server error: ' + res.status);
+      const json = await res.json();
+      return json.answer ?? (json.data || '');
+    }
+
+    // --- Local mock fallback
+    function fallbackAnswer(query) {
+      const q = query.toLowerCase();
+      if (q.includes('library') || q.includes('book') || q.includes('borrow')) {
+        return "Library hours: 08:00–22:00. Services: borrowing (3-week loan), study rooms, online renewals. Contact: library@campus.edu";
+      }
+      if (q.includes('dinner') || q.includes('menu') || q.includes('cafe')) {
+        return "Sunrise Cafe (Student Center) — 07:30–20:00. Example menu: Idli — ₹40; Sandwich — ₹70.";
+      }
+      if (q.includes('schedule') || q.includes('class') || q.includes('event')) {
+        return "Upcoming events: Intro to AI — Room 101 — 15 Sep 2025, 09:30–11:00 (Guest lecture).";
+      }
+      if (q.includes('add/drop') || q.includes('registrar')) {
+        return "Course Add/Drop: 1) Fill form; 2) Get advisor signature; 3) Submit to Registrar. Contact: registrar@campus.edu";
+      }
+      return "Sorry — I don't have a specific answer in the mock. Try asking about dining, schedules, library, or admin procedures.";
+    }
+
+    // --- Send handler
+    let backendAvailable = false;
+    async function handleSend(){
+      const q = inputEl.value.trim();
+      if (!q) return;
+      appendMessage(safeText(q), 'user');
+      inputEl.value = '';
+      sendBtn.disabled = true;
+
+      try {
+        let answer;
+        if (backendAvailable) {
+          try {
+            answer = await callConverseServer(q);
+          } catch (err) {
+            // fall back to mock if server errors
+            console.warn('Converse server error, falling back to mock', err);
+            backendAvailable = false;
+            showServerUp(false);
+            answer = fallbackAnswer(q);
+          }
+        } else {
+          answer = fallbackAnswer(q);
+        }
+        appendMessage(safeText(answer), 'bot');
+      } finally {
+        sendBtn.disabled = false;
+        inputEl.focus();
+      }
+    }
+
+    // --- Bind events
+    sendBtn.addEventListener('click', handleSend);
+    inputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleSend(); });
+
+    // --- Initialize UI
+    (async function init(){
+      renderSuggestions();
+      appendMessage('Hi — I am CampusBot. Ask me about schedules, facilities, dining, library services, or administrative procedures.', 'bot');
+      backendAvailable = await checkBackend();
+    })();
+  </script>
+</body>
+</html>
